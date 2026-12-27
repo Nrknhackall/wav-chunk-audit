@@ -1,6 +1,6 @@
 # WAV Chunk Audit
 
-Inspect a local RIFF/WAVE file's declared size, chunk boundaries, odd-sized chunk padding, and presence of `fmt ` and `data` chunks. The file is read only; audio is never played or decoded.
+Inspect a local RIFF/WAVE file's declared size, chunk boundaries, odd-sized chunk padding, and presence of `fmt ` and `data` chunks. The file is read only; the auditor seeks across chunk payloads without loading or decoding the audio data.
 
 ```powershell
 python wav_chunk_audit.py recording.wav

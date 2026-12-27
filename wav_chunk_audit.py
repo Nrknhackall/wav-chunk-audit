@@ -2,35 +2,48 @@
 from __future__ import annotations
 
 import argparse
+import io
 import struct
 import sys
 from pathlib import Path
+from typing import BinaryIO
 
 
-def audit(data: bytes) -> list[str]:
+def _audit_stream(stream: BinaryIO, file_size: int) -> list[str]:
     issues: list[str] = []
-    if len(data) < 12:
+    if file_size < 12:
         return ["file: truncated RIFF/WAVE header"]
-    if data[:4] != b"RIFF":
+    stream.seek(0)
+    header = stream.read(12)
+    if len(header) < 12:
+        return ["file: truncated RIFF/WAVE header"]
+    if header[:4] != b"RIFF":
         issues.append("file: missing RIFF signature")
-    if data[8:12] != b"WAVE":
+    if header[8:12] != b"WAVE":
         issues.append("file: missing WAVE form type")
-    declared = struct.unpack_from("<I", data, 4)[0]
+    declared = struct.unpack_from("<I", header, 4)[0]
     expected = declared + 8
-    if expected != len(data):
-        issues.append(f"file: RIFF size declares {expected} bytes including header; found {len(data)}")
+    if expected != file_size:
+        issues.append(f"file: RIFF size declares {expected} bytes including header; found {file_size}")
     if expected < 12:
         return issues + ["file: RIFF size is smaller than the form header"]
-    limit = min(expected, len(data))
+    limit = min(expected, file_size)
     offset = 12
-    chunks: list[bytes] = []
+    has_fmt = False
+    has_data = False
     while offset < limit:
         if limit - offset < 8:
             issues.append(f"offset {offset}: truncated chunk header ({limit - offset} bytes remain)")
             break
-        chunk_id = data[offset:offset + 4]
-        size = struct.unpack_from("<I", data, offset + 4)[0]
-        chunks.append(chunk_id)
+        stream.seek(offset)
+        chunk_header = stream.read(8)
+        if len(chunk_header) < 8:
+            issues.append(f"offset {offset}: truncated chunk header ({limit - offset} bytes remain)")
+            break
+        chunk_id = chunk_header[:4]
+        size = struct.unpack_from("<I", chunk_header, 4)[0]
+        has_fmt = has_fmt or chunk_id == b"fmt "
+        has_data = has_data or chunk_id == b"data"
         start = offset + 8
         end = start + size
         if end > limit:
@@ -42,11 +55,24 @@ def audit(data: bytes) -> list[str]:
                 issues.append(f"offset {offset}: missing pad byte after odd-sized chunk {chunk_id!r}")
                 break
             offset += 1
-    if b"fmt " not in chunks:
+    if not has_fmt:
         issues.append("file: missing fmt chunk")
-    if b"data" not in chunks:
+    if not has_data:
         issues.append("file: missing data chunk")
     return issues
+
+
+def audit(data: bytes) -> list[str]:
+    """Audit byte content while sharing the seek-based parser used for files."""
+    return _audit_stream(io.BytesIO(data), len(data))
+
+
+def audit_file(path: Path) -> list[str]:
+    """Inspect a file by seeking over chunk payloads instead of loading them."""
+    with path.open("rb") as stream:
+        stream.seek(0, 2)
+        file_size = stream.tell()
+        return _audit_stream(stream, file_size)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,11 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("file", type=Path)
     args = parser.parse_args(argv)
     try:
-        content = args.file.read_bytes()
+        issues = audit_file(args.file)
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    issues = audit(content)
     if issues:
         print("\n".join(issues))
         return 1

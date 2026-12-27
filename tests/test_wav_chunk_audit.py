@@ -1,7 +1,10 @@
+import tempfile
 import struct
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from wav_chunk_audit import audit
+from wav_chunk_audit import audit, main
 
 
 def chunk(name, body):
@@ -31,6 +34,13 @@ class WavAuditTests(unittest.TestCase):
         raw = b"RIFF" + struct.pack("<I", 4 + 9) + b"WAVE" + b"JUNK" + struct.pack("<I", 1) + b"x"
         result = audit(raw)
         self.assertTrue(any("missing pad byte" in issue for issue in result))
+
+    def test_cli_audits_file_without_reading_all_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.wav"
+            path.write_bytes(wave(chunk(b"fmt ", b"1234"), chunk(b"data", b"\0" * 1024)))
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+                self.assertEqual(main([str(path)]), 0)
 
 
 if __name__ == "__main__":
